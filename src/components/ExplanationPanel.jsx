@@ -1,14 +1,35 @@
 import { useEffect } from 'react'
 
-// Знайти найвужчий регіон, що покриває діапазон
+// Швидке локальне пояснення для тривіальних рядків — щоб не палити AI-токени.
+function trivialExplanation(line) {
+  const t = line.trim()
+  if (t === '') return { title: 'Порожній рядок', text: 'Порожній рядок — роздільник між логічними блоками. Компілятор його ігнорує.' }
+  if (t === '{') return { title: 'Відкриття блоку', text: 'Фігурна дужка `{` починає тіло конструкції (класу, методу, властивості, циклу). У C# дужки обов\'язкові навіть для блоків з одного рядка.' }
+  if (t === '}') return { title: 'Закриття блоку', text: 'Фігурна дужка `}` завершує блок коду — кінець класу, методу, властивості тощо.' }
+  if (t === '};') return { title: 'Закриття виразу', text: '`};` — закриття блоку з крапкою з комою. Зазвичай завершує колекційний/об\'єктний ініціалізатор або switch-вираз.' }
+  if (/^\/\/[^\/]/.test(t) || t.startsWith('// ')) {
+    return { title: 'Однорядковий коментар', text: `Коментар (\`//\`) — компілятор ігнорує цей текст, він лише для людини, що читає код.\n\nЗміст: «${t.slice(2).trim()}»` }
+  }
+  if (t.startsWith('using ') && t.endsWith(';')) {
+    const ns = t.replace(/^using\s+/, '').replace(/;$/, '')
+    return { title: 'Директива using', text: `\`using ${ns};\` — підключає простір імен ${ns} зі стандартної бібліотеки .NET, щоб типи з нього можна було вживати без повного шляху.` }
+  }
+  return null
+}
+
+// Знайти регіон, ЯКИЙ ПОВНІСТЮ ВХОДИТЬ у виділення.
+// Тобто користувач свідомо протягнув виділення від першого до останнього рядка
+// регіону (або охопив його повністю). Якщо виділив лише шматок усередині — AI пояснить саме шматок.
 function findRegion(regions, startLine, endLine) {
   if (!regions || regions.length === 0) return null
   let best = null
-  let bestSpan = Infinity
+  let bestSpan = 0
   for (const r of regions) {
-    if (r.startLine <= startLine && r.endLine >= endLine) {
+    // регіон цілком всередині виділення
+    if (r.startLine >= startLine && r.endLine <= endLine) {
       const span = r.endLine - r.startLine
-      if (span < bestSpan) {
+      // вибираємо найбільший — він буде найрелевантнішим описом
+      if (span > bestSpan || best === null) {
         best = r
         bestSpan = span
       }
@@ -29,8 +50,20 @@ function sliceContext(content, fromLine, toLine) {
 function lineKey(fileId, lineNumber) {
   return `${fileId}:L${lineNumber}`
 }
+
+// Стабільний хеш від рядка (FNV-1a). Потрібен щоб різні виділення з однаковими
+// межами і довжиною не плутались у кеші.
+function hashText(s) {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0
+  }
+  return h.toString(36)
+}
+
 function selKey(fileId, start, end, text) {
-  return `${fileId}:S${start}-${end}:${text.length}`
+  return `${fileId}:S${start}-${end}:${hashText(text)}`
 }
 
 function AIBadge({ state }) {
@@ -53,10 +86,12 @@ export default function ExplanationPanel({
     if (selectedLine == null) return
     const hasExplicit = file.lines && file.lines[selectedLine]
     if (hasExplicit) return
-    const key = lineKey(file.id, selectedLine)
-    if (aiCache[key]) return
     const lines = file.content.split('\n')
     const lineContent = lines[selectedLine - 1] || ''
+    // Тривіальні рядки обробляємо локально — без AI-запиту
+    if (trivialExplanation(lineContent)) return
+    const key = lineKey(file.id, selectedLine)
+    if (aiCache[key]) return
     requestAI(key, {
       kind: 'line',
       fileName: file.name,
@@ -141,22 +176,26 @@ export default function ExplanationPanel({
   // --- Окремий рядок ---
   if (selectedLine != null) {
     const explicit = file.lines && file.lines[selectedLine]
-    const lineText = (file.content.split('\n')[selectedLine - 1] || '').replace(/\t/g, '  ')
+    const rawLine = file.content.split('\n')[selectedLine - 1] || ''
+    const lineText = rawLine.replace(/\t/g, '  ')
+    const trivial = !explicit ? trivialExplanation(rawLine) : null
     const key = lineKey(file.id, selectedLine)
     const ai = aiCache[key]
-    const text = explicit || ai?.explanation || null
-    const fromAI = !explicit && !!ai?.explanation
+    const text = explicit || trivial?.text || ai?.explanation || null
+    const titleOverride = trivial?.title
+    const fromAI = !explicit && !trivial && !!ai?.explanation
 
     return (
       <div className="explain-panel">
         <div className="explain-header">
           <span className="explain-badge line">РЯДОК {selectedLine}</span>
           <span className="explain-range">{file.name}</span>
-          {!explicit && <AIBadge state={ai} />}
+          {!explicit && !trivial && <AIBadge state={ai} />}
           <button className="explain-close" onClick={onClose}>×</button>
         </div>
         <div className="explain-body">
           <pre className="explain-code-line">{lineText || '(порожній рядок)'}</pre>
+          {titleOverride && <div className="explain-title">{titleOverride}</div>}
           {text ? (
             <div className="explain-text">
               {text}

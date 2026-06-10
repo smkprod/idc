@@ -1,3 +1,15 @@
 node_modules
 dist
+
+# Env-файли з секретами (API-ключі)
 .env
+.env.local
+.env.*.local
+
+# Логи AI-проксі
+api.log
+api.err.log
+
+# OS / IDE
+.DS_Store
+.vscode/
